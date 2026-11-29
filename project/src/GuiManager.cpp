@@ -101,10 +101,11 @@ void GuiManager::newFrame()
 
 	if (ImGui::Begin("Stats")) {
 		auto& engine = VulkanEngine::get();
+		ImGui::Text(engine.m_deviceName.c_str());
+		ImGui::Separator();
 		ImGui::Text("frametime %f ms", engine.m_stats.frametime);
 		ImGui::Text("draw time %f ms", engine.m_stats.mesh_draw_time);
 		ImGui::Text("update time %f ms", engine.m_stats.scene_update_time);
-		ImGui::Text("draws %i/%i", engine.m_stats.drawcall_count, engine.m_activeScene->m_objectCount);
 	}
 	ImGui::End();
 

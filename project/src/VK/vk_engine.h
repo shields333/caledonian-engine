@@ -23,6 +23,7 @@
 // Render Modules
 #include "Modules/Tonemapper.h"
 #include "Modules/DownSampler.h"
+#include "Modules/Culling.h"
 
 struct FrameData {
 
@@ -50,31 +51,8 @@ struct GPUSceneData {
 	glm::vec2  hizSize;
 };
 
-struct CullPushConstants {
-	std::array<Camera::FrustumPlane, 6> frustums;
-	uint32_t		objCount;
-	uint32_t		cull;
-	VkDeviceAddress inInstanceBuf;
-	VkDeviceAddress inTransformBuf;
-	VkDeviceAddress inSurfaceBuf;
-	VkDeviceAddress outObjBuf;
-	VkDeviceAddress outDrawCountBuf;
-	VkDeviceAddress outDrawBuf;
-};
-
-struct ResetCounterConstants {
-	VkDeviceAddress outDrawCountBuf;
-	uint32_t numOfCounters;
-};
-
-struct LumHistConstants {
-	glm::vec4 params;
-	VkDeviceAddress histogramBuf;
-};
-
 struct EngineStats {
 	float frametime;
-	int drawcall_count;
 	float scene_update_time;
 	float mesh_draw_time;
 };
@@ -87,9 +65,6 @@ public:
 	Camera m_mainCamera;
 
 	DescriptorAllocatorGrowable m_globalDescriptorAllocator;
-
-	std::unique_ptr<ComputePipeline> m_cullPipeline;
-	std::unique_ptr<ComputePipeline> m_resetPipeline;
 
 	std::unordered_map<std::string, std::shared_ptr<SceneGraph>> loadedScenes;
 	std::shared_ptr<SceneGraph> m_activeScene;
@@ -117,7 +92,6 @@ public:
 	std::shared_ptr<Image> m_blackImage;
 	std::shared_ptr<Image> m_greyImage;
 	std::shared_ptr<Image> m_errorCheckerboardImage;
-	std::unique_ptr<Image> m_hizImage;
 
 	std::unique_ptr<Sampler> m_defaultSamplerLinear;
 	std::unique_ptr<Sampler> m_defaultSamplerNearest;
@@ -137,6 +111,7 @@ public:
 	VkDebugUtilsMessengerEXT m_debugMessenger = VK_NULL_HANDLE;// Vulkan debug output handle
 
 	VkPhysicalDevice m_physicalDevice = VK_NULL_HANDLE;// GPU chosen as the default device
+	std::string m_deviceName;
 
 	std::unique_ptr<Swapchain> m_swapchain;
 
@@ -209,6 +184,7 @@ private:
 	}m_deleteionQueue;
 
 	std::unique_ptr<modules::Tonemapper> m_tonemapModule;
+	std::unique_ptr<modules::Culling> m_cullingModule;
 
 	VulkanEngine();
 	~VulkanEngine();
@@ -218,7 +194,7 @@ private:
 	void initCommandPools();
 	void initSyncStructures();
 	void init_descriptors();
-	void initPipelines();
+	void initModules();
 
 	void initDefaultData();
 	void loadMeshes();

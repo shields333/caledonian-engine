@@ -55,6 +55,8 @@ set(Modules
   Modules/Tonemapper.cpp
   Modules/DownSampler.h
   Modules/DownSampler.cpp
+  Modules/Culling.cpp
+  Modules/Culling.h
 )
 
 source_group("\\" FILES ${main})

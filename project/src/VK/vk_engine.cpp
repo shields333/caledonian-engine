@@ -116,16 +116,12 @@ void VulkanEngine::init()
 
     initDefaultData();
 
-    initPipelines();
-
-    m_tonemapModule = std::make_unique<modules::Tonemapper>(m_drawImage.get());
+    initModules();
 
     m_guiManager = std::make_unique<GuiManager>();
 
     m_deleteionQueue.push_function([&]() {
         m_guiManager.reset();
-        m_tonemapModule.reset();
-        m_downSampleModule.reset();
         });
 }
 
@@ -191,6 +187,8 @@ void VulkanEngine::initVulkan()
         .select()
         .value();
 
+    m_deviceName = physicalDevice.properties.deviceName;
+
     //create the final vulkan device
     vkb::DeviceBuilder deviceBuilder{ physicalDevice };
 
@@ -245,6 +243,9 @@ void VulkanEngine::initSwapchain()
 
     m_depthImage = std::make_unique<Image>(VK_FORMAT_D32_SFLOAT, VkExtent3D(m_swapchain->m_swapchainExtent.width, m_swapchain->m_swapchainExtent.height, 1), 
         depthImageUsages);
+
+    m_drawExtent.height = std::min(m_swapchain->m_swapchainExtent.height, m_drawImage->getExtent().height) * m_renderScale;
+    m_drawExtent.width = std::min(m_swapchain->m_swapchainExtent.width, m_drawImage->getExtent().width) * m_renderScale;
 
     m_deleteionQueue.push_function([&]() {
         m_depthImage.reset();
@@ -324,16 +325,18 @@ void VulkanEngine::init_descriptors()
         });
 }
 
-void VulkanEngine::initPipelines()
+void VulkanEngine::initModules()
 {
-
-    m_cullPipeline = std::make_unique<ComputePipeline>(SHADER_PATH + "culling.comp.spv");
-    m_resetPipeline = std::make_unique<ComputePipeline>(SHADER_PATH + "resetDraw.comp.spv");
+    m_tonemapModule = std::make_unique<modules::Tonemapper>(m_drawImage.get());
+    m_cullingModule = std::make_unique<modules::Culling>();
+    m_cullingModule->createHizTexture(m_drawExtent, m_samplerMin->getHandle());
 
     m_deleteionQueue.push_function([&]() {
-        m_cullPipeline.reset();
-        m_resetPipeline.reset();
+        m_tonemapModule.reset();
+        m_cullingModule.reset();
+        m_downSampleModule.reset();
         });
+
 }
 
 void VulkanEngine::initDefaultData()
@@ -416,10 +419,6 @@ void VulkanEngine::createTextures()
         VK_IMAGE_USAGE_SAMPLED_BIT, (void*)&black);
     m_blackImage->setSampler(m_defaultSamplerNearest->getHandle());
 
-    m_hizImage = std::make_unique<Image>(VkFormat::VK_FORMAT_R32_SFLOAT, VkExtent3D{ roundUpToPowerOfTwo(m_depthImage->getExtent().width / 2), roundUpToPowerOfTwo(m_depthImage->getExtent().height / 2), 1},
-        VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_2_STORAGE_BIT_KHR, nullptr, true);
-    m_hizImage->setSampler(m_samplerMin->getHandle());
-
     //checkerboard image
     uint32_t magenta = glm::packUnorm4x8(glm::vec4(1, 0, 1, 1));
     std::array<uint32_t, 16 * 16 > pixels; //for 16x16 checkerboard texture
@@ -445,7 +444,6 @@ void VulkanEngine::createTextures()
         m_blackImage.reset();
         m_greyImage.reset();
         m_whiteImage.reset();
-        m_hizImage.reset();
         });
 }
 
@@ -471,22 +469,18 @@ void VulkanEngine::update_scene()
     m_sceneData.sunlightColor = glm::vec4(glm::vec3(255.f, 255.f, 251.f) / 255.f, 3.f);
     m_sceneData.sunlightDirection = glm::vec4(0, -0.5, 0.5, 1.f);
 
-    m_sceneData.hizSize = glm::vec2(m_hizImage->getExtent().width, m_hizImage->getExtent().height);
+    VkExtent2D hizExtents = m_cullingModule->getHizExtents();
+    m_sceneData.hizSize = glm::vec2(hizExtents.width, hizExtents.height);
 
     auto end = std::chrono::steady_clock::now();
 
     //convert to microseconds (integer), and then come back to miliseconds
     auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(end - start);
     m_stats.scene_update_time = elapsed.count() / 1000.f;
-
 }
 
 void VulkanEngine::drawGeometry(CommandBuffer& cmd)
 {
-    if (!m_stopUpdate)
-        //reset counters
-        m_stats.drawcall_count = 0;
-
     //begin clock
     auto start = std::chrono::steady_clock::now();
 
@@ -494,22 +488,14 @@ void VulkanEngine::drawGeometry(CommandBuffer& cmd)
     GPUSceneData* sceneUniformData = (GPUSceneData*)m_frames[m_frameNumber].m_gpuSceneDataBuffer->getInfo().pMappedData;
     *sceneUniformData = m_sceneData;
 
+    DescriptorWriter writer;
     //create a descriptor set that binds that buffer and update it
     VkDescriptorSet globalDescriptor = m_frames[m_frameNumber].m_frameDescriptors.allocate(m_activeScene->m_gpuSceneDataDescriptorLayout);
-
-    DescriptorWriter writer;
     writer.write_buffer(0, m_frames[m_frameNumber].m_gpuSceneDataBuffer->getHandle(), sizeof(GPUSceneData), 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
     writer.update_set(m_device->getHandle(), globalDescriptor);
-
-    VkDescriptorSet cullDescriptor = m_frames[m_frameNumber].m_frameDescriptors.allocate(m_cullPipeline->getDescriptorLayout(0));
-    writer.clear();
-    writer.write_buffer(0, m_frames[m_frameNumber].m_gpuSceneDataBuffer->getHandle(), sizeof(GPUSceneData), 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
-    writer.writeImage(1, m_hizImage->getViewHandle(), m_samplerMin->getHandle(), VkImageLayout::VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VkDescriptorType::VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER);
-    writer.update_set(m_device->getHandle(), cullDescriptor);
     {
-        cmd.barrier(*m_hizImage, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT, 0, m_hizImage->getMipCount());
-
-        m_activeScene->cull(cmd, *m_frames[m_frameNumber].m_objectDataBuffer, *m_frames[m_frameNumber].m_drawsBuffer, m_cullPipeline.get(), cullDescriptor, 0);
+        m_activeScene->cull(cmd, m_frames[m_frameNumber], *m_cullingModule, 0);
+        
         //begin a render pass  connected to our draw image
         VkClearColorValue clearColour = { 0.f, 0.f, 0.f, 0.f };
         cmd.beginRendering(m_depthImage.get(), VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_STORE_OP_STORE, 
@@ -524,22 +510,11 @@ void VulkanEngine::drawGeometry(CommandBuffer& cmd)
         cmd.endRendering();
     }
 
-    std::vector<VkImageView> mipViews = m_hizImage->getMipMapViews();
-    VkDescriptorSet hizDescriptor = m_frames[m_frameNumber].m_frameDescriptors.allocate(m_downSampleModule->getDescriptorLayout());
-    writer.clear();
-    writer.writeImage(0, m_depthImage->getViewHandle(), VulkanEngine::get().m_samplerMin->getHandle(), VkImageLayout::VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VkDescriptorType::VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER);
-    writer.writeImageArray(1, mipViews, VulkanEngine::get().m_samplerMin->getHandle(), VkImageLayout::VK_IMAGE_LAYOUT_GENERAL, VkDescriptorType::VK_DESCRIPTOR_TYPE_STORAGE_IMAGE);
-    writer.writeImage(2, mipViews[5], VulkanEngine::get().m_defaultSamplerLinear->getHandle(), VkImageLayout::VK_IMAGE_LAYOUT_GENERAL, VkDescriptorType::VK_DESCRIPTOR_TYPE_STORAGE_IMAGE);
-    writer.update_set(VulkanEngine::getDevice()->getHandle(), hizDescriptor);
-    m_downSampleModule->execute(&cmd, m_depthImage.get(), m_hizImage.get(), hizDescriptor, 0, m_hizImage->getMipCount(), modules::MIN);
-
-    cmd.barrier(*m_depthImage, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT, VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
+    m_cullingModule->executeHiz(cmd, m_frames[m_frameNumber], m_depthImage.get());
     
     {
         if (!m_stopUpdate) {
-            cmd.barrier(*m_hizImage, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT, 0, m_hizImage->getMipCount());
-
-            m_activeScene->cull(cmd, *m_frames[m_frameNumber].m_objectDataBuffer, *m_frames[m_frameNumber].m_drawsBuffer, m_cullPipeline.get(), cullDescriptor, 1);
+            m_activeScene->cull(cmd, m_frames[m_frameNumber], *m_cullingModule, 1);
         }
         //begin a render pass  connected to our draw image
         VkClearColorValue clearColour = { 0.f, 0.f, 0.f, 0.f };

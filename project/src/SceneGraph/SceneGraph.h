@@ -10,12 +10,7 @@
 #include "VK/Sampler.h"
 #include "VK/vk_descriptors.h"
 #include "VK/Materials.h"
-
-#define DRAW_INDIRECT 1
-
-#if DRAW_INDIRECT
-#define GPU_CULLING
-#endif
+#include "Modules/Culling.h"
 
 //forward declaration
 class VulkanEngine;
@@ -47,9 +42,6 @@ struct InstanceData {
     glm::uint transformID;
     glm::uint surfaceID;
     alignas (4) bool visible;
-    float boundsWidth;
-    float boundsHeight;
-    float mipIndex;
 };
 
 struct SurfaceData {
@@ -141,7 +133,7 @@ struct SceneGraph {
     void createPipelines();
     void createBuffers(std::span<uint32_t> indices, std::span<Vertex> vertices);
     void updateContext(const glm::mat4& topMatrix);
-    void cull(CommandBuffer& cmd, Buffer& objectDataBuffer, Buffer& drawsBuffer, ComputePipeline *cullpipeline, VkDescriptorSet descriptorSet, uint32_t pass);
+    void cull(CommandBuffer& cmd, FrameData& currentFrame, modules::Culling& cullModule, uint32_t pass);
     void draw(CommandBuffer& cmd, VkDescriptorSet globalDescriptor, glm::mat4 frustum, Buffer& objectDataBuffer, Buffer& drawsBuffer);
 
     DrawContext& getContext() { return m_drawContext; }

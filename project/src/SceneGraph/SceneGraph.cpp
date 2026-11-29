@@ -12,47 +12,6 @@
 
 #include <glm/gtx/quaternion.hpp>
 
-#ifndef GPU_CULLING
-bool is_visible(const RenderObject& obj, const glm::mat4& viewproj) {
-    std::array<glm::vec3, 8> corners{
-        glm::vec3 { 1, 1, 1 },
-        glm::vec3 { 1, 1, -1 },
-        glm::vec3 { 1, -1, 1 },
-        glm::vec3 { 1, -1, -1 },
-        glm::vec3 { -1, 1, 1 },
-        glm::vec3 { -1, 1, -1 },
-        glm::vec3 { -1, -1, 1 },
-        glm::vec3 { -1, -1, -1 },
-    };
-
-    glm::mat4 matrix = viewproj * obj.transform;
-
-    glm::vec3 min = { 1.5, 1.5, 1.5 };
-    glm::vec3 max = { -1.5, -1.5, -1.5 };
-
-    for (int c = 0; c < 8; c++) {
-        // project each corner into clip space
-        glm::vec4 v = matrix * glm::vec4(obj.bounds.origin + (corners[c] * obj.bounds.extents), 1.f);
-
-        // perspective correction
-        v.x = v.x / v.w;
-        v.y = v.y / v.w;
-        v.z = v.z / v.w;
-
-        min = glm::min(glm::vec3{ v.x, v.y, v.z }, min);
-        max = glm::max(glm::vec3{ v.x, v.y, v.z }, max);
-    }
-
-    // check the clip space box is within the view
-    if (min.z > 1.f || max.z < 0.f || min.x > 1.f || max.x < -1.f || min.y > 1.f || max.y < -1.f) {
-        return false;
-    }
-    else {
-        return true;
-    }
-}
-#endif
-
 void MeshNode::Draw(const glm::mat4& topMatrix, DrawContext& ctx)
 {
     glm::mat4 nodeMatrix = topMatrix * worldTransform;
@@ -153,106 +112,26 @@ void SceneGraph::updateContext(const glm::mat4& topMatrix)
     }
 }
 
-void SceneGraph::cull(CommandBuffer& cmd, Buffer& objectDataBuffer, Buffer& drawsBuffer, ComputePipeline* cullpipeline, VkDescriptorSet descriptorSet, uint32_t pass)
+void SceneGraph::cull(CommandBuffer& cmd, FrameData& currentFrame, modules::Culling& cullModule, uint32_t pass)
 {
-    uint32_t* opaqueDrawPtr = (uint32_t*)drawsBuffer.getInfo().pMappedData;
-    uint32_t* cutoutDrawPtr = (uint32_t*)((char*)opaqueDrawPtr + sizeof(uint32_t));
-    uint32_t* transparentDrawPtr = (uint32_t*)((char*)cutoutDrawPtr + sizeof(uint32_t));
-
-#ifdef GPU_CULLING
-    //add counters for draws
-    VulkanEngine::get().m_stats.drawcall_count = opaqueDrawPtr[0] + cutoutDrawPtr[0] + transparentDrawPtr[0];
-
-    // reset draw counts to 0
-    //memset(opaqueDrawPtr, 0, sizeof(uint32_t) * 3);
-
-    ResetCounterConstants resetConstants;
-    resetConstants.outDrawCountBuf = drawsBuffer.getAddress();
-    resetConstants.numOfCounters = 3;
-
-    cmd.bindPipeline(VulkanEngine::get().m_resetPipeline->getHandle(), VK_PIPELINE_BIND_POINT_COMPUTE);
-
-    // sizeof returns 16 bytes so manually setting size to 12
-    cmd.pushConstants(&resetConstants, 12, VulkanEngine::get().m_resetPipeline->getLayout(), VK_SHADER_STAGE_COMPUTE_BIT);
-    cmd.dispatch(1, 1, 1);
-
-    CullPushConstants pushConstants;
+    modules::Culling::CullPushConstants pushConstants;
     pushConstants.frustums = VulkanEngine::get().m_mainCamera.m_frustumPlanes;
     pushConstants.objCount = m_objectCount;
     pushConstants.cull = pass;
     pushConstants.inInstanceBuf = m_instanceBuffer->getAddress();
     pushConstants.inTransformBuf = m_transformBuffer->getAddress();
     pushConstants.inSurfaceBuf = m_surfaceBuffer->getAddress();
-    pushConstants.outObjBuf = objectDataBuffer.getAddress();
-    pushConstants.outDrawCountBuf = drawsBuffer.getAddress();
-    pushConstants.outDrawBuf = drawsBuffer.getAddress() + sizeof(uint32_t)*3;
+    pushConstants.outObjBuf = currentFrame.m_objectDataBuffer->getAddress();
+    pushConstants.outDrawCountBuf = currentFrame.m_drawsBuffer->getAddress();
+    pushConstants.outDrawBuf = currentFrame.m_drawsBuffer->getAddress() + sizeof(uint32_t)*3;
 
-    cmd.bindPipeline(cullpipeline->getHandle(), VK_PIPELINE_BIND_POINT_COMPUTE);
-
-    cmd.bindDescriptorSet(descriptorSet, cullpipeline->getLayout(), VK_PIPELINE_BIND_POINT_COMPUTE);
-
-    cmd.pushConstants(&pushConstants, sizeof(CullPushConstants), cullpipeline->getLayout(), VK_SHADER_STAGE_COMPUTE_BIT);
-
-    cmd.barrier(objectDataBuffer, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_WRITE_BIT);
-    cmd.barrier(drawsBuffer, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_WRITE_BIT);
-
-    uint32_t groupCount = m_objectCount / 32 + (m_objectCount % 32 ? 1 : 0);
-    cmd.dispatch(groupCount, 1, 1);
-
-    cmd.barrier(objectDataBuffer, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT);
-    cmd.barrier(drawsBuffer, VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT, VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT);
-
-#else
-    m_opaqueDraws.reserve(m_drawContext.OpaqueSurfaces.size());
-
-    // frustum cull
-    for (uint32_t i = 0; i < m_drawContext.OpaqueSurfaces.size(); i++) {
-        if (is_visible(m_drawContext.OpaqueSurfaces[i], frustum))
-            m_opaqueDraws.push_back(i);
-    }
-
-    // sort the opaque surfaces by material and mesh
-    std::sort(m_opaqueDraws.begin(), m_opaqueDraws.end(), [&](const auto& iA, const auto& iB) {
-        const RenderObject& A = m_drawContext.OpaqueSurfaces[iA];
-        const RenderObject& B = m_drawContext.OpaqueSurfaces[iB];
-        return A.material < B.material;
-        });
-
-    //TODO: create map function to Buffer
-    ObjectData* opaqueData = (ObjectData*)objectDataBuffer.getInfo().pMappedData;
-    ObjectData* transparentData = opaqueData + m_drawContext.OpaqueSurfaces.size();
-
-    *opaqueDrawPtr = m_opaqueDraws.size();
-    VkDrawIndexedIndirectCommand* opaqueDrawCmds = (VkDrawIndexedIndirectCommand*)(opaqueDrawPtr + 1);
-
-    *transparentDrawPtr = m_drawContext.TransparentSurfaces.size();
-    VkDrawIndexedIndirectCommand* transparentDrawCmds = (VkDrawIndexedIndirectCommand*)(transparentDrawPtr + 1);
-
-    // write per draw data into the buffer
-    for (int i = 0; i < m_opaqueDraws.size(); i++) {
-        opaqueData[i].modelMatrix = m_drawContext.OpaqueSurfaces[m_opaqueDraws[i]].transform;
-        opaqueData[i].matID = m_drawContext.OpaqueSurfaces[m_opaqueDraws[i]].material->matID;
-        m_drawContext.OpaqueSurfaces[m_opaqueDraws[i]].drawCmd.firstInstance = i;
-        opaqueDrawCmds[i] = m_drawContext.OpaqueSurfaces[m_opaqueDraws[i]].drawCmd;
-    }
-
-    for (int i = 0; i < m_drawContext.TransparentSurfaces.size(); i++) {
-        transparentData[i].matID = m_drawContext.TransparentSurfaces[i].material->matID;
-        transparentData[i].modelMatrix = m_drawContext.TransparentSurfaces[i].transform;
-        m_drawContext.TransparentSurfaces[i].drawCmd.firstInstance = i;
-        transparentDrawCmds[i] = m_drawContext.TransparentSurfaces[i].drawCmd;
-    }
-
-    //add counters for draws
-    VulkanEngine::get().m_stats.drawcall_count += m_opaqueDraws.size() + m_drawContext.TransparentSurfaces.size();
-#endif
+    cullModule.execute(cmd, currentFrame, pushConstants);
 }
 
 void SceneGraph::draw(CommandBuffer& cmd, VkDescriptorSet globalDescriptor, glm::mat4 frustum, Buffer& objectDataBuffer, Buffer& drawsBuffer)
 {
     cmd.bindIndexBuffer(*m_indexBuffer);
 
-#if DRAW_INDIRECT
     size_t opaqueDrawSize = m_drawContext.opaqueSurfaces.size() * sizeof(VkDrawIndexedIndirectCommand);
     size_t opaqueObjSize = m_drawContext.opaqueSurfaces.size() * sizeof(ObjectData);
 
@@ -284,42 +163,6 @@ void SceneGraph::draw(CommandBuffer& cmd, VkDescriptorSet globalDescriptor, glm:
 
     if (!m_drawContext.transparentSurfaces.empty())
         drawIndirect(m_drawContext.transparentSurfaces[0], sizeof(uint32_t)*3 + opaqueDrawSize + cutoutDrawSize, m_drawContext.transparentSurfaces.size(), sizeof(uint32_t)*2, objectDataBuffer.getAddress() + opaqueObjSize + cutoutObjSize);
-
-#else
-    //defined outside of the draw function, this is the state we will try to skip
-    GraphicsPipeline* lastPipeline = nullptr;
-
-    auto draw = [&](const RenderObject& draw) {
-        if (lastPipeline != draw.material->pipeline) {
-            // bind mesh pipeline
-            cmd.bindPipeline(draw.material->pipeline->getHandle(), VK_PIPELINE_BIND_POINT_GRAPHICS);
-
-            std::vector<VkDescriptorSet> sets = { globalDescriptor, m_textureSet };
-
-            cmd.bindDescriptorSets(sets, draw.material->pipeline->getLayout(), VK_PIPELINE_BIND_POINT_GRAPHICS);
-
-            lastPipeline = draw.material->pipeline;
-        }
-
-        Mesh::GPUDrawPushConstants pushConstants;
-        pushConstants.vertexBufferAddress = m_vertexBuffer->getAddress();
-        pushConstants.objectBufferAddress = objectDataBuffer.getAddress();
-        pushConstants.materialBufferAddress = m_materialDataBuffer->getAddress();
-
-        cmd.pushConstants(&pushConstants, sizeof(Mesh::GPUDrawPushConstants), draw.material->pipeline->getLayout(), VkShaderStageFlagBits(VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT));
-
-        cmd.drawIndexed(draw.drawCmd.indexCount, draw.drawCmd.instanceCount, draw.drawCmd.firstIndex, draw.drawCmd.vertexOffset, draw.drawCmd.firstInstance);
-        };
-
-    for (auto& r : m_opaqueDraws) {
-        draw(m_drawContext.OpaqueSurfaces[r]);
-    }
-
-    for (auto& r : m_drawContext.TransparentSurfaces) {
-        draw(r);
-    }
-#endif
-
 }
 
 void SceneGraph::clearAll()

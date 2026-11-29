@@ -38,6 +38,11 @@ namespace modules
 		VkDescriptorSet	m_lumHistTexSet;
 
 		const Image* m_inputImage;
+
+		struct LumHistConstants {
+			glm::vec4 params;
+			VkDeviceAddress histogramBuf;
+		};
 	};
 
 }
