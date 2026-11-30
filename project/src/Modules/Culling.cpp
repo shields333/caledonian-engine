@@ -36,7 +36,7 @@ namespace modules
 
 	void Culling::createHizTexture(VkExtent2D srcExtents, VkSampler sampler)
 	{
-		m_hizImage = std::make_unique<Image>(VkFormat::VK_FORMAT_R32_SFLOAT, VkExtent3D{ roundUpToPowerOfTwo(srcExtents.width / 2), roundUpToPowerOfTwo(srcExtents.height / 2), 1 },
+		m_hizImage = std::make_unique<Image>(VkFormat::VK_FORMAT_R32_SFLOAT, VkExtent3D{ roundUpToPowerOfTwo(srcExtents.width / 2), roundUpToPowerOfTwo(srcExtents.width / 2), 1 },
 			VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_2_STORAGE_BIT_KHR, nullptr, true);
 		m_hizImage->setSampler(sampler);
 	}

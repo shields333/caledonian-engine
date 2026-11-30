@@ -39,7 +39,7 @@ namespace modules
 	void DownSampler::execute(CommandBuffer* cmd, Image* srcImg, Image* dstImg, VkDescriptorSet descSet, uint32_t firstMip, uint32_t mipCount, downSampleMode mode /*= MEAN*/)
 	{
 		uint32_t firstOutputMip = firstMip;
-		glm::vec2 firstOutputExtent = glm::vec2(dstImg->getExtent2D().width, dstImg->getExtent2D().height); //TODO: select the correct mipmap extent
+		float firstOutputExtent = dstImg->getExtent2D().width; //TODO: select the correct mipmap extent
 		if (srcImg == dstImg) {
 			firstOutputMip = firstMip - 1;
 			firstOutputExtent /= 2;
@@ -65,7 +65,7 @@ namespace modules
 		cmd->bindPipeline(m_downSamplePipelines[mode]->getHandle(), VK_PIPELINE_BIND_POINT_COMPUTE);
 
 		cmd->bindDescriptorSet(descSet, m_downSamplePipelines[mode]->getLayout(), VK_PIPELINE_BIND_POINT_COMPUTE);
-		cmd->pushConstants(&constants, sizeof(DownSamplerPushConstants), m_downSamplePipelines[mode]->getLayout(), VK_SHADER_STAGE_COMPUTE_BIT);
+		cmd->pushConstants(&constants, 20, m_downSamplePipelines[mode]->getLayout(), VK_SHADER_STAGE_COMPUTE_BIT);
 
 		VkExtent3D imageSize = srcImg->getExtent();
 		cmd->dispatch(imageSize.width / 2, imageSize.height / 2, 1);

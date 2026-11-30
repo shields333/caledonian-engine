@@ -40,7 +40,7 @@ namespace modules
 			VkDeviceAddress atomicCounter;
 			uint32_t baseMip;
 			uint32_t mipCount;
-			glm::vec2 hizExtents;
+			float hizExtents;
 		};
 	};
 

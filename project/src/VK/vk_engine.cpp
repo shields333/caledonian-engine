@@ -470,7 +470,7 @@ void VulkanEngine::update_scene()
     m_sceneData.sunlightDirection = glm::vec4(0, -0.5, 0.5, 1.f);
 
     VkExtent2D hizExtents = m_cullingModule->getHizExtents();
-    m_sceneData.hizSize = glm::vec2(hizExtents.width, hizExtents.height);
+    m_sceneData.hizSize = hizExtents.width;
 
     auto end = std::chrono::steady_clock::now();
 

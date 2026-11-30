@@ -112,8 +112,8 @@ bool occlussionCull(SurfaceData surface) {
     float zNear = sceneData.proj[3][2];
     vec4 AABB;
     if (tryCalculateSphereBounds(centreViewSpace, surface.radius, zNear, P00, P11, AABB)){
-        float boundsWidth = (AABB.z - AABB.x) * sceneData.hizSize.x;
-        float boundsHeight  = (AABB.w - AABB.y) * sceneData.hizSize.y;
+        float boundsWidth = (AABB.z - AABB.x) * sceneData.hizSize;
+        float boundsHeight  = (AABB.w - AABB.y) * sceneData.hizSize;
         float mipIndex = floor(log2(max(boundsWidth, boundsHeight)));
 
         float occluderDepth = textureLod(hizTex, 0.5 * (AABB.xy + AABB.zw), mipIndex).x;

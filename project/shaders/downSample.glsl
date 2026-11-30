@@ -19,7 +19,7 @@ layout( push_constant ) uniform Constants
     AtomicCounter atomicCounter;
     uint baseMip;
     uint mipCount;
-    vec2 hizExtents;
+    float hizExtents;
 } pushConstants;
 
 
