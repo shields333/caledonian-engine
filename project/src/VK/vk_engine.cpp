@@ -136,7 +136,7 @@ void VulkanEngine::initVulkan()
 #endif
 
     //make the vulkan instance, with basic debug features
-    auto instRet = builder.set_app_name("Vulkan Application")
+    auto instRet = builder.set_app_name("Caledonian Engine")
         .request_validation_layers(m_useValidationLayers)
         .use_default_debug_messenger()
         .require_api_version(1, 3, 0)
@@ -166,6 +166,7 @@ void VulkanEngine::initVulkan()
     features12.drawIndirectCount = true;
     features12.runtimeDescriptorArray = true;
     features12.samplerFilterMinmax = true;
+    features12.hostQueryReset = true;
 
     VkPhysicalDeviceVulkan11Features features11{ .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES };
     features11.shaderDrawParameters = true;
@@ -187,7 +188,7 @@ void VulkanEngine::initVulkan()
         .select()
         .value();
 
-    m_deviceName = physicalDevice.properties.deviceName;
+    m_deviceProps = physicalDevice.properties;
 
     //create the final vulkan device
     vkb::DeviceBuilder deviceBuilder{ physicalDevice };
@@ -359,6 +360,12 @@ void VulkanEngine::initDefaultData()
 
     m_mainCamera.pitch = 0;
     m_mainCamera.yaw = 0;
+
+    // create the profiler
+    m_gpuProfiler = std::make_unique<GPUProfiler>(m_swapchain->getImageCount(), m_deviceProps.limits.timestampPeriod);
+    m_deleteionQueue.push_function([&]() {
+        m_gpuProfiler.reset();
+        });
 }
 
 void VulkanEngine::loadMeshes()
@@ -452,9 +459,6 @@ void VulkanEngine::update_scene()
     m_tDelta = std::chrono::duration_cast<std::chrono::duration<float>>(std::chrono::steady_clock::now() - m_lastTimePoint);
     m_lastTimePoint = std::chrono::steady_clock::now();
 
-    //begin clock
-    auto start = std::chrono::steady_clock::now();
-
     m_mainCamera.update();
 
     m_activeScene->updateContext(glm::mat4{ 1.f });
@@ -471,31 +475,24 @@ void VulkanEngine::update_scene()
 
     VkExtent2D hizExtents = m_cullingModule->getHizExtents();
     m_sceneData.hizSize = hizExtents.width;
-
-    auto end = std::chrono::steady_clock::now();
-
-    //convert to microseconds (integer), and then come back to miliseconds
-    auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(end - start);
-    m_stats.scene_update_time = elapsed.count() / 1000.f;
 }
 
-void VulkanEngine::drawGeometry(CommandBuffer& cmd)
+void VulkanEngine::drawGeometry(CommandBuffer& cmd, FrameData& frame)
 {
-    //begin clock
-    auto start = std::chrono::steady_clock::now();
-
     //write the buffer
     GPUSceneData* sceneUniformData = (GPUSceneData*)m_frames[m_frameNumber].m_gpuSceneDataBuffer->getInfo().pMappedData;
     *sceneUniformData = m_sceneData;
 
     DescriptorWriter writer;
     //create a descriptor set that binds that buffer and update it
-    VkDescriptorSet globalDescriptor = m_frames[m_frameNumber].m_frameDescriptors.allocate(m_activeScene->m_gpuSceneDataDescriptorLayout);
-    writer.write_buffer(0, m_frames[m_frameNumber].m_gpuSceneDataBuffer->getHandle(), sizeof(GPUSceneData), 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
+    VkDescriptorSet globalDescriptor = frame.m_frameDescriptors.allocate(m_activeScene->m_gpuSceneDataDescriptorLayout);
+    writer.write_buffer(0, frame.m_gpuSceneDataBuffer->getHandle(), sizeof(GPUSceneData), 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
     writer.update_set(m_device->getHandle(), globalDescriptor);
     {
-        m_activeScene->cull(cmd, m_frames[m_frameNumber], *m_cullingModule, 0);
-        
+        m_gpuProfiler->beginProfile(cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, &m_stats.firstCullPass);
+        m_activeScene->cull(cmd, frame, *m_cullingModule, 0);
+        m_gpuProfiler->endProfile(cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, &m_stats.firstCullPass);
+
         //begin a render pass  connected to our draw image
         VkClearColorValue clearColour = { 0.f, 0.f, 0.f, 0.f };
         cmd.beginRendering(m_depthImage.get(), VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_STORE_OP_STORE, 
@@ -505,16 +502,22 @@ void VulkanEngine::drawGeometry(CommandBuffer& cmd)
         cmd.setViewport(m_drawExtent);
         cmd.setScissor(m_drawExtent);
 
-        m_activeScene->draw(cmd, globalDescriptor, m_sceneData.viewproj, *m_frames[m_frameNumber].m_objectDataBuffer, *m_frames[m_frameNumber].m_drawsBuffer);
+        m_gpuProfiler->beginProfile(cmd, VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT, &m_stats.firstRenderPass);
+        m_activeScene->draw(cmd, globalDescriptor, m_sceneData.viewproj, *frame.m_objectDataBuffer, *frame.m_drawsBuffer);
+        m_gpuProfiler->endProfile(cmd, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, &m_stats.firstRenderPass);
 
         cmd.endRendering();
     }
 
-    m_cullingModule->executeHiz(cmd, m_frames[m_frameNumber], m_depthImage.get());
-    
+    m_gpuProfiler->beginProfile(cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, &m_stats.hizCreation);
+    m_cullingModule->executeHiz(cmd, frame, m_depthImage.get());
+    m_gpuProfiler->endProfile(cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, &m_stats.hizCreation);
+
     {
         if (!m_stopUpdate) {
-            m_activeScene->cull(cmd, m_frames[m_frameNumber], *m_cullingModule, 1);
+            m_gpuProfiler->beginProfile(cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, &m_stats.secondCullPass);
+            m_activeScene->cull(cmd, frame, *m_cullingModule, 1);
+            m_gpuProfiler->endProfile(cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, &m_stats.secondCullPass);
         }
         //begin a render pass  connected to our draw image
         VkClearColorValue clearColour = { 0.f, 0.f, 0.f, 0.f };
@@ -525,16 +528,13 @@ void VulkanEngine::drawGeometry(CommandBuffer& cmd)
         cmd.setViewport(m_drawExtent);
         cmd.setScissor(m_drawExtent);
 
-        m_activeScene->draw(cmd, globalDescriptor, m_sceneData.viewproj, *m_frames[m_frameNumber].m_objectDataBuffer, *m_frames[m_frameNumber].m_drawsBuffer);
+        m_gpuProfiler->beginProfile(cmd, VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT, &m_stats.secondRenderPass);
+        m_activeScene->draw(cmd, globalDescriptor, m_sceneData.viewproj, *frame.m_objectDataBuffer, *frame.m_drawsBuffer);
+        m_gpuProfiler->endProfile(cmd, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, &m_stats.secondRenderPass);
 
         cmd.endRendering();
     }
 
-    auto end = std::chrono::steady_clock::now();
-
-    //convert to microseconds (integer), and then come back to miliseconds
-    auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(end - start);
-    m_stats.mesh_draw_time = elapsed.count() / 1000.f;
 }
 
 void VulkanEngine::recordCommands()
@@ -553,6 +553,9 @@ void VulkanEngine::recordCommands()
     }
     frameData.m_frameDescriptors.clear_pools(m_device->getHandle());
 
+    m_gpuProfiler->getResults(m_frameNumber);
+    m_gpuProfiler->beginSession(m_frameNumber);
+
     m_drawExtent.height = std::min(m_swapchain->m_swapchainExtent.height, m_drawImage->getExtent().height) * m_renderScale;
     m_drawExtent.width = std::min(m_swapchain->m_swapchainExtent.width, m_drawImage->getExtent().width) * m_renderScale;
 
@@ -566,10 +569,12 @@ void VulkanEngine::recordCommands()
     auto& cmd = frameData.mainCommandBuffer;
     cmd->begin(VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT);
 
+    m_gpuProfiler->beginProfile(*cmd, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, &m_stats.frametime);
+
     cmd->barrier(*m_drawImage, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
     cmd->barrier(*m_depthImage, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT, VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
 
-    drawGeometry(*cmd);
+    drawGeometry(*cmd, frameData);
 
     cmd->barrier(*m_drawImage, VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT);
 
@@ -591,7 +596,11 @@ void VulkanEngine::recordCommands()
     // transition swapchain image for present
     cmd->barrier(swapchainImage, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE);
 
+    m_gpuProfiler->endProfile(*cmd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, &m_stats.frametime);
+
     cmd->end();
+
+    m_gpuProfiler->endSession();
 }
 
 void VulkanEngine::submitFrame()
@@ -613,8 +622,6 @@ void VulkanEngine::run()
 
     // main loop
     while (!bQuit) {
-        //begin clock
-        auto start = std::chrono::steady_clock::now();
 
         // Handle events on queue
         while (SDL_PollEvent(&e) != 0) {
@@ -652,14 +659,6 @@ void VulkanEngine::run()
 
         recordCommands();
         submitFrame();
-
-        //get clock again, compare with start clock
-        auto end = std::chrono::steady_clock::now();
-
-        //convert to microseconds (integer), and then come back to miliseconds
-        auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(end - start);
-        m_stats.frametime = elapsed.count() / 1000.f;
-
     }
 
     delete sm_loadedEngine;

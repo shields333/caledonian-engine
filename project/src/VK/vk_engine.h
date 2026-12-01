@@ -19,6 +19,7 @@
 #include "GuiManager.h"
 #include "Mesh.h"
 #include "Camera.h"
+#include "Profiler.h"
 
 // Render Modules
 #include "Modules/Tonemapper.h"
@@ -26,7 +27,6 @@
 #include "Modules/Culling.h"
 
 struct FrameData {
-
 	std::unique_ptr<CommandPool> commandPool;
 	CommandBuffer* mainCommandBuffer;
 
@@ -53,14 +53,18 @@ struct GPUSceneData {
 
 struct EngineStats {
 	float frametime;
-	float scene_update_time;
-	float mesh_draw_time;
+	float firstRenderPass;
+	float secondRenderPass;
+	float firstCullPass;
+	float secondCullPass;
+	float hizCreation;
 };
 
 class VulkanEngine 
 {
 public:
 	EngineStats m_stats = {};
+	std::unique_ptr<GPUProfiler> m_gpuProfiler;
 
 	Camera m_mainCamera;
 
@@ -111,7 +115,7 @@ public:
 	VkDebugUtilsMessengerEXT m_debugMessenger = VK_NULL_HANDLE;// Vulkan debug output handle
 
 	VkPhysicalDevice m_physicalDevice = VK_NULL_HANDLE;// GPU chosen as the default device
-	std::string m_deviceName;
+	VkPhysicalDeviceProperties m_deviceProps;
 
 	std::unique_ptr<Swapchain> m_swapchain;
 
@@ -200,5 +204,5 @@ private:
 	void loadMeshes();
 	void createTextures();
 
-	void drawGeometry(CommandBuffer &cmd);
+	void drawGeometry(CommandBuffer &cmd, FrameData& frame);
 };

@@ -61,7 +61,6 @@ GuiManager::GuiManager()
 	init_info.PipelineRenderingCreateInfo.colorAttachmentCount = 1;
 	init_info.PipelineRenderingCreateInfo.pColorAttachmentFormats = &VulkanEngine::get().m_swapchain->m_swapchainImageFormat;
 
-
 	init_info.MSAASamples = VK_SAMPLE_COUNT_1_BIT;
 
 	ImGui_ImplVulkan_Init(&init_info);
@@ -98,14 +97,21 @@ void GuiManager::newFrame()
 	ImGui_ImplVulkan_NewFrame();
 	ImGui_ImplSDL2_NewFrame();
 	ImGui::NewFrame();
+	ImGui::SetNextWindowSize(ImVec2(0.f, 0.f));
 
 	if (ImGui::Begin("Stats")) {
 		auto& engine = VulkanEngine::get();
-		ImGui::Text(engine.m_deviceName.c_str());
+		ImGui::Text(engine.m_deviceProps.deviceName);
 		ImGui::Separator();
-		ImGui::Text("frametime %f ms", engine.m_stats.frametime);
-		ImGui::Text("draw time %f ms", engine.m_stats.mesh_draw_time);
-		ImGui::Text("update time %f ms", engine.m_stats.scene_update_time);
+		ImGui::SetNextItemOpen(true);
+		if (ImGui::TreeNode(std::format("frametime {:.2f} ms", engine.m_stats.frametime).c_str())) {
+			ImGui::Text("First Cull Pass %.2f ms", engine.m_stats.firstCullPass);
+			ImGui::Text("First Renderpass %.2f ms", engine.m_stats.firstRenderPass);
+			ImGui::Text("Hi-Z creation Pass %.2f ms", engine.m_stats.hizCreation);
+			ImGui::Text("Second Cull Pass %.2f ms", engine.m_stats.secondCullPass);
+			ImGui::Text("Second Renderpass %.2f ms", engine.m_stats.secondRenderPass);
+			ImGui::TreePop();
+		}
 	}
 	ImGui::End();
 

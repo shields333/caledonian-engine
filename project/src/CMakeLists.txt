@@ -5,6 +5,8 @@ set(main
   camera.h
   GuiManager.cpp
   GuiManager.h
+  Profiler.cpp
+  Profiler.h
 )
 
 set(vk 
@@ -41,6 +43,8 @@ set(vk
   VK/GraphicsPipeline.h
   VK/Materials.h
   VK/Materials.cpp
+  VK/QueryPool.cpp
+  VK/QueryPool.h
 )
 
 set(SceneGraph
